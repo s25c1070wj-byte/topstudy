@@ -5,9 +5,35 @@
 import sys
 from collections import Counter
 
-items = [line.strip() for line in sys.stdin if line.strip()]
 
-counts = Counter(items)
+def die(message, code):
+    print(f"topstudy: {message}", file=sys.stderr)
+    sys.exit(code)
 
-for name, count in counts.most_common():
-    print(f"{name} {count}")
+
+def read_lines():
+    raw = sys.stdin.buffer.read()
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        die("input must be valid UTF-8 text", 3)
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def main():
+    items = read_lines()
+    if not items:
+        die("empty input", 1)
+
+    counts = Counter(items)
+    ordered = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+
+    try:
+        for name, count in ordered:
+            print(f"{name} {count}")
+    except BrokenPipeError:
+        sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()
