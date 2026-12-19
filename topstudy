@@ -2,13 +2,82 @@
 # SPDX-FileCopyrightText: 2026 Dewa Hansana
 # SPDX-License-Identifier: BSD-3-Clause
 
+import argparse
+import os
 import sys
-from collections import Counter
+from collections import defaultdict
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 
 def die(message, code):
     print(f"topstudy: {message}", file=sys.stderr)
     sys.exit(code)
+
+
+class TopStudyParser(argparse.ArgumentParser):
+    def error(self, message):
+        die(message, 2)
+
+
+def positive_int(value):
+    try:
+        num = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid positive integer: {value!r}")
+    if num < 1:
+        raise argparse.ArgumentTypeError("value must be >= 1")
+    return num
+
+
+def parse_args(argv):
+    parser = TopStudyParser(
+        prog="topstudy",
+        description="Aggregate and rank records from standard input.",
+    )
+    parser.add_argument(
+        "-n",
+        "--top",
+        type=positive_int,
+        default=None,
+        metavar="N",
+        help="output only the first N entries (N >= 1)",
+    )
+    parser.add_argument(
+        "-w",
+        "--weighted",
+        action="store_true",
+        help="read '<name> <number>' pairs and sum numeric values per name",
+    )
+    parser.add_argument(
+        "-p",
+        "--percent",
+        action="store_true",
+        help="append percentage of total as a third column",
+    )
+    parser.add_argument(
+        "-i",
+        "--ignore-case",
+        action="store_true",
+        help="fold item names to lowercase before aggregating",
+    )
+    parser.add_argument(
+        "-r",
+        "--reverse",
+        action="store_true",
+        help="sort in ascending order of value",
+    )
+    parser.add_argument(
+        "-d",
+        "--delimiter",
+        type=str,
+        default=None,
+        metavar="DELIM",
+        help="field delimiter used with -w (default: whitespace)",
+    )
+    args = parser.parse_args(argv)
+    if args.delimiter is not None and args.delimiter == "":
+        die("delimiter must not be empty", 2)
+    return args
 
 
 def read_lines():
@@ -20,18 +89,87 @@ def read_lines():
     return [line.strip() for line in text.splitlines() if line.strip()]
 
 
-def main():
-    items = read_lines()
-    if not items:
-        die("empty input", 1)
+def parse_weighted_line(line, line_no, delimiter):
+    if delimiter is None:
+        parts = line.rsplit(None, 1)
+    else:
+        parts = line.rsplit(delimiter, 1)
 
-    counts = Counter(items)
-    ordered = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    if len(parts) != 2:
+        die(f"line {line_no}: expected '<name>' and '<number>'", 3)
+
+    name = parts[0].strip()
+    raw_val = parts[1].strip()
+    if not name:
+        die(f"line {line_no}: item name is empty", 3)
 
     try:
-        for name, count in ordered:
-            print(f"{name} {count}")
+        val = Decimal(raw_val)
+    except InvalidOperation:
+        die(f"line {line_no}: invalid number {raw_val!r}", 3)
+
+    if not val.is_finite() or val < 0:
+        die(f"line {line_no}: number must be finite and >= 0: {raw_val!r}", 3)
+
+    return name, val
+
+
+def format_number(val):
+    if val == val.to_integral_value():
+        return str(int(val))
+    return format(val.normalize(), "f")
+
+
+def format_percent(val, total):
+    if total == 0:
+        return "0.0"
+    pct = (val * Decimal(100) / total).quantize(
+        Decimal("0.1"), rounding=ROUND_HALF_UP
+    )
+    return format(pct, "f")
+
+
+def main(argv=None):
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    lines = read_lines()
+    if not lines:
+        die("empty input", 1)
+
+    totals = defaultdict(Decimal)
+    if args.weighted:
+        for idx, line in enumerate(lines, start=1):
+            name, val = parse_weighted_line(line, idx, args.delimiter)
+            if args.ignore_case:
+                name = name.lower()
+            totals[name] += val
+    else:
+        for line in lines:
+            name = line.lower() if args.ignore_case else line
+            totals[name] += Decimal(1)
+
+    grand_total = sum(totals.values(), Decimal(0))
+
+    if args.reverse:
+        ordered = sorted(totals.items(), key=lambda kv: (kv[1], kv[0]))
+    else:
+        ordered = sorted(totals.items(), key=lambda kv: (-kv[1], kv[0]))
+
+    if args.top is not None:
+        ordered = ordered[: args.top]
+
+    try:
+        for name, val in ordered:
+            val_str = format_number(val)
+            if args.percent:
+                pct_str = format_percent(val, grand_total)
+                print(f"{name} {val_str} {pct_str}")
+            else:
+                print(f"{name} {val_str}")
+        sys.stdout.flush()
     except BrokenPipeError:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
         sys.exit(0)
 
 
